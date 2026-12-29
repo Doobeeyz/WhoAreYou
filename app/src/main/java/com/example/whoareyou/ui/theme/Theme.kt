@@ -1,57 +1,52 @@
 package com.example.whoareyou.ui.theme
 
-import android.app.Activity
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Purple80,
-    secondary = PurpleGrey80,
-    tertiary = Pink80
+    primary = Indigo80,
+    onPrimary = IndigoDark,
+    tertiary = Teal80,
+    onTertiary = TealDark,
+    secondaryContainer = Indigo80,
+    onSecondaryContainer = IndigoDark,
+    background = Night,
+    onBackground = Snow,
+    surface = Night,
+    onSurface = Snow,
+    onSurfaceVariant = SnowMuted,
+    surfaceContainerHigh = NightHigh,
+    surfaceContainerHighest = NightHighest
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40
-
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
+    primary = Indigo40,
     onPrimary = Color.White,
-    onSecondary = Color.White,
+    tertiary = Teal40,
     onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
+    secondaryContainer = Indigo40,
+    onSecondaryContainer = Color.White,
+    background = Paper,
+    onBackground = Ink,
+    surface = Paper,
+    onSurface = Ink,
+    onSurfaceVariant = InkMuted,
+    surfaceContainerHigh = PaperHigh,
+    surfaceContainerHighest = PaperHighest
 )
 
+// Палитра своя, а не от обоев: иначе «включено» и «выключено» могут почти не отличаться
 @Composable
 fun WhoAreYouTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    // Dynamic color is available on Android 12+
-    dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
-
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme,
         typography = Typography,
         content = content
     )

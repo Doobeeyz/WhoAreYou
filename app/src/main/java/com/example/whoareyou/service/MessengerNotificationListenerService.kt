@@ -8,9 +8,18 @@ import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import com.example.whoareyou.call.IncomingCallAnnouncer
+import com.example.whoareyou.settings.VoiceoverSettings
+import com.example.whoareyou.settings.getVoiceoverSettingsFlow
 import com.example.whoareyou.tts.TtsManager
 import com.example.whoareyou.util.BluetoothHeadsetChecker
+import com.example.whoareyou.util.MessagePhrase
 import com.example.whoareyou.util.TextCleaner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 class MessengerNotificationListenerService : NotificationListenerService(){
 
@@ -20,6 +29,11 @@ class MessengerNotificationListenerService : NotificationListenerService(){
     private lateinit var ttsManager: TtsManager
     private lateinit var bluetoothHeadsetChecker: BluetoothHeadsetChecker
     private lateinit var powerManager: PowerManager
+    private lateinit var incomingCallAnnouncer: IncomingCallAnnouncer
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // До загрузки настроек молчим, чтобы не озвучить то, что пользователь отключил
+    private var settings = VoiceoverSettings(notifications = false, calls = false)
 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private var pendingRunnable: Runnable? = null
@@ -30,16 +44,37 @@ class MessengerNotificationListenerService : NotificationListenerService(){
         ttsManager = TtsManager(this)
         bluetoothHeadsetChecker = BluetoothHeadsetChecker(this)
         powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        incomingCallAnnouncer = IncomingCallAnnouncer(this, ttsManager, bluetoothHeadsetChecker) { settings.calls }
+        incomingCallAnnouncer.start()
 
-        ttsManager.onInterrupted = {
-            pendingRunnable?.let { handler.removeCallbacks(it) }
-            pendingRunnable = null
-            pendingMessages.clear()
+        ttsManager.onInterrupted = { clearPending() }
+        scope.launch {
+            getVoiceoverSettingsFlow(this@MessengerNotificationListenerService).collect(::applySettings)
         }
     }
 
+    private fun applySettings(new: VoiceoverSettings) {
+        val old = settings
+        settings = new
+        if (old.notifications && !new.notifications) clearPending()
+        if ((old.notifications && !new.notifications) ||
+            (old.calls && !new.calls) ||
+            (old.speakText && !new.speakText)
+        ) {
+            ttsManager.stopSpeaking()
+        }
+    }
+
+    private fun clearPending() {
+        pendingRunnable?.let { handler.removeCallbacks(it) }
+        pendingRunnable = null
+        pendingMessages.clear()
+    }
+
     override fun onDestroy() {
+        scope.cancel()
         handler.removeCallbacksAndMessages(null)
+        incomingCallAnnouncer.stop()
         ttsManager.release()
         super.onDestroy()
     }
@@ -47,17 +82,7 @@ class MessengerNotificationListenerService : NotificationListenerService(){
     private fun scheduleSpeak(){
         pendingRunnable?.let { handler.removeCallbacks(it)}
         val runnable = Runnable{
-            val sorted = pendingMessages.sortedBy { it.first }
-            var currentSender: String? = null
-            val parts = mutableListOf<String>()
-            for ((_, senderTitle, text) in sorted){
-                if (currentSender != senderTitle){
-                    parts.add("сообщение от $senderTitle")
-                    currentSender = senderTitle
-                }
-                parts.add(text)
-            }
-            val phrase = parts.joinToString(". ")
+            val phrase = MessagePhrase.build(pendingMessages, settings.speakAuthor, settings.speakText)
             if (phrase.isNotEmpty()){
                 ttsManager.speak(phrase)
             }
@@ -78,12 +103,27 @@ class MessengerNotificationListenerService : NotificationListenerService(){
         Log.d("NOTIF_LISTENER", "listener disconnected")
     }
 
+    // Уведомление содержит и прошлые сообщения чата. Запоминаем пришедшие при выключенной
+    // озвучке, чтобы после включения они не прозвучали все разом.
+    private fun markAsSpoken(sbn: StatusBarNotification) {
+        @Suppress("DEPRECATION")
+        val messages = sbn.notification?.extras?.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return
+        for (msg in getMessagesFromBundleArray(messages)) {
+            spokenMessages.add(Pair(msg.timestamp, msg.text.toString()))
+        }
+    }
+
     @SuppressLint("MissingPermission")
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         super.onNotificationPosted(sbn)
         Log.d("NOTIF_LISTENER", "posted: ${sbn?.packageName}")
         if (sbn == null) return
         if (sbn.packageName !in allowedPackages) return
+        if (!settings.notifications) {
+            Log.d("NOTIF_LISTENER", "skip: notifications voiceover is off")
+            markAsSpoken(sbn)
+            return
+        }
         if (powerManager.isInteractive) {
             Log.d("NOTIF_LISTENER", "skip: screen is on")
             return
