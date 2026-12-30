@@ -1,10 +1,16 @@
 package com.example.whoareyou.util
 
 object MessagePhrase {
-    /**
-     * Собирает фразу для озвучки из сообщений (время, автор, текст).
-     * Если по настройкам сказать нечего, сообщает только о факте нового сообщения.
-     */
+    fun <T> splitByChat(messages: List<T>, chatOf: (T) -> String): List<List<T>> {
+        val groups = mutableListOf<MutableList<T>>()
+        for (message in messages) {
+            val group = groups.lastOrNull()
+            if (group != null && chatOf(group.last()) == chatOf(message)) group.add(message)
+            else groups.add(mutableListOf(message))
+        }
+        return groups
+    }
+
     fun build(
         messages: List<Triple<Long, String, String>>,
         speakAuthor: Boolean,

@@ -23,12 +23,12 @@ import androidx.compose.ui.state.ToggleableState
 import com.example.whoareyou.R
 import com.example.whoareyou.settings.VoiceoverSettings
 
-/** Шестерёнка с меню: что именно произносить из уведомления о сообщении. */
 @Composable
 fun SettingsMenu(
     settings: VoiceoverSettings,
     onSpeakAuthorChange: (Boolean) -> Unit,
     onSpeakTextChange: (Boolean) -> Unit,
+    onVoiceReplyChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -48,11 +48,11 @@ fun SettingsMenu(
         ) {
             SwitchItem("Озвучивать автора", settings.speakAuthor, onSpeakAuthorChange)
             SwitchItem("Озвучивать текст", settings.speakText, onSpeakTextChange)
+            SwitchItem("Отвечать голосом", settings.voiceReply, onVoiceReplyChange)
         }
     }
 }
 
-// Меню после нажатия не закрываем, чтобы можно было переключить оба пункта
 @Composable
 private fun SwitchItem(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     DropdownMenuItem(

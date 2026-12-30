@@ -3,15 +3,26 @@ package com.example.whoareyou.service
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.Notification.MessagingStyle.Message.getMessagesFromBundleArray
+import android.app.Person
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.core.os.BundleCompat
 import com.example.whoareyou.call.IncomingCallAnnouncer
+import com.example.whoareyou.reply.ReplyTarget
+import com.example.whoareyou.reply.VoiceReplyController
 import com.example.whoareyou.settings.VoiceoverSettings
 import com.example.whoareyou.settings.getVoiceoverSettingsFlow
+import com.example.whoareyou.tts.Phrase
 import com.example.whoareyou.tts.TtsManager
+import com.example.whoareyou.util.AuthorLabels
 import com.example.whoareyou.util.BluetoothHeadsetChecker
 import com.example.whoareyou.util.MessagePhrase
 import com.example.whoareyou.util.TextCleaner
@@ -23,31 +34,68 @@ import kotlinx.coroutines.launch
 
 class MessengerNotificationListenerService : NotificationListenerService(){
 
-    private val allowedPackages = setOf("com.whatsapp", "org.telegram.messenger")
+    private val allowedPackages = mapOf("com.whatsapp" to "WhatsApp", "org.telegram.messenger" to "Telegram")
+    private val authorLabels = AuthorLabels()
     private val spokenMessages = mutableSetOf<Pair<Long, String>>()
 
     private lateinit var ttsManager: TtsManager
     private lateinit var bluetoothHeadsetChecker: BluetoothHeadsetChecker
     private lateinit var powerManager: PowerManager
     private lateinit var incomingCallAnnouncer: IncomingCallAnnouncer
+    private lateinit var voiceReply: VoiceReplyController
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     // До загрузки настроек молчим, чтобы не озвучить то, что пользователь отключил
-    private var settings = VoiceoverSettings(notifications = false, calls = false)
+    private var settings = VoiceoverSettings(notifications = false, calls = false, voiceReply = false)
 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private var pendingRunnable: Runnable? = null
-    private val pendingMessages = mutableListOf<Triple<Long, String, String>>()
+    private val pendingMessages = mutableListOf<IncomingMessage>()
 
+    private val headsetLostReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            Log.d("NOTIF_LISTENER", "headset lost, stop speaking")
+            clearPending()
+            voiceReply.cancel()
+            ttsManager.stopSpeaking()
+        }
+    }
+
+    private class IncomingMessage(
+        val time: Long,
+        val messenger: String,
+        val chat: String,
+        val author: String,
+        val text: String,
+        val replyTarget: ReplyTarget?
+    )
+
+    @SuppressLint("MissingPermission")
     override fun onCreate() {
         super.onCreate()
-        ttsManager = TtsManager(this)
         bluetoothHeadsetChecker = BluetoothHeadsetChecker(this)
+        ttsManager = TtsManager(this, canSpeak = bluetoothHeadsetChecker::isHeadsetConnected)
         powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-        incomingCallAnnouncer = IncomingCallAnnouncer(this, ttsManager, bluetoothHeadsetChecker) { settings.calls }
+        voiceReply = VoiceReplyController(this, ttsManager)
+        incomingCallAnnouncer = IncomingCallAnnouncer(
+            this,
+            ttsManager,
+            bluetoothHeadsetChecker,
+            isEnabled = { settings.calls },
+            onRingingStarted = { voiceReply.cancel() }
+        )
         incomingCallAnnouncer.start()
+        ContextCompat.registerReceiver(
+            this,
+            headsetLostReceiver,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
 
-        ttsManager.onInterrupted = { clearPending() }
+        ttsManager.onInterrupted = {
+            if (!voiceReply.cancelByPause()) clearPending()
+        }
+        ttsManager.onNextTrack = voiceReply::onNextPressed
         scope.launch {
             getVoiceoverSettingsFlow(this@MessengerNotificationListenerService).collect(::applySettings)
         }
@@ -56,13 +104,13 @@ class MessengerNotificationListenerService : NotificationListenerService(){
     private fun applySettings(new: VoiceoverSettings) {
         val old = settings
         settings = new
-        if (old.notifications && !new.notifications) clearPending()
-        if ((old.notifications && !new.notifications) ||
-            (old.calls && !new.calls) ||
-            (old.speakText && !new.speakText)
-        ) {
-            ttsManager.stopSpeaking()
-        }
+        val notificationsOff = old.notifications && !new.notifications
+        val stopSpeech = notificationsOff ||
+                (old.calls && !new.calls) ||
+                (old.speakText && !new.speakText)
+        if (notificationsOff) clearPending()
+        if (stopSpeech || (old.voiceReply && !new.voiceReply)) voiceReply.cancel()
+        if (stopSpeech) ttsManager.stopSpeaking()
     }
 
     private fun clearPending() {
@@ -73,8 +121,10 @@ class MessengerNotificationListenerService : NotificationListenerService(){
 
     override fun onDestroy() {
         scope.cancel()
+        unregisterReceiver(headsetLostReceiver)
         handler.removeCallbacksAndMessages(null)
         incomingCallAnnouncer.stop()
+        voiceReply.cancel()
         ttsManager.release()
         super.onDestroy()
     }
@@ -82,9 +132,27 @@ class MessengerNotificationListenerService : NotificationListenerService(){
     private fun scheduleSpeak(){
         pendingRunnable?.let { handler.removeCallbacks(it)}
         val runnable = Runnable{
-            val phrase = MessagePhrase.build(pendingMessages, settings.speakAuthor, settings.speakText)
-            if (phrase.isNotEmpty()){
-                ttsManager.speak(phrase)
+            if (voiceReply.isActive) {
+                scheduleSpeak()
+                return@Runnable
+            }
+            val phrases = MessagePhrase.splitByChat(pendingMessages.sortedBy { it.time }) { it.chat }
+                .map { messages ->
+                    val last = messages.last()
+                    val author = authorLabels.label(last.author, last.messenger, last.chat)
+                    Phrase(
+                        MessagePhrase.build(
+                            messages.map { Triple(it.time, author, it.text) },
+                            settings.speakAuthor,
+                            settings.speakText
+                        ),
+                        last.replyTarget,
+                        last.chat,
+                        author
+                    )
+                }
+            if (phrases.isNotEmpty()){
+                ttsManager.speak(phrases)
             }
             pendingMessages.clear()
 
@@ -113,6 +181,19 @@ class MessengerNotificationListenerService : NotificationListenerService(){
         }
     }
 
+    private fun isOwnMessage(
+        msg: Notification.MessagingStyle.Message,
+        user: Person?,
+        chatTitle: String?
+    ): Boolean {
+        // По документации MessagingStyle пустой отправитель — сам пользователь
+        val sender = msg.senderPerson ?: return true
+        if (user == null) return false
+        if (sender.key != null && user.key != null) return sender.key == user.key
+        val name = sender.name?.toString()
+        return name == user.name?.toString() && name != chatTitle
+    }
+
     @SuppressLint("MissingPermission")
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         super.onNotificationPosted(sbn)
@@ -135,7 +216,6 @@ class MessengerNotificationListenerService : NotificationListenerService(){
 
         val messagesArray = sbn.notification?.extras?.getParcelableArray(Notification.EXTRA_MESSAGES)
 
-        //провверка для приколов с повторной озвучкой увеломдений
         val isSummary = ((sbn.notification?.flags ?: 0) and Notification.FLAG_GROUP_SUMMARY) != 0
         Log.d(
             "NOTIF_DEBUG",
@@ -155,14 +235,37 @@ class MessengerNotificationListenerService : NotificationListenerService(){
 
         val title = sbn.notification?.extras?.getString(Notification.EXTRA_TITLE)
         val currentText = sbn.notification?.extras?.getString(Notification.EXTRA_TEXT)
+        // Сводка группы, которую создаёт сам Android
+        if (isSummary && messagesArray == null && title == null) return
+
+        val author = title ?: "неизвестно"
+        val messenger = allowedPackages.getValue(sbn.packageName)
+        val replyTarget = if (settings.voiceReply) {
+            ReplyTarget.from(sbn)
+        } else null
 
         if (messagesArray != null){
+            val user = sbn.notification?.extras?.let {
+                BundleCompat.getParcelable(it, Notification.EXTRA_MESSAGING_PERSON, Person::class.java)
+            }
+            val chat = "$messenger|${sbn.notification?.shortcutId ?: sbn.key}"
             for (msg in getMessagesFromBundleArray(messagesArray)){
                 val key = Pair(msg.timestamp, msg.text.toString())
                 if (!spokenMessages.contains(key)){
                     Log.d("NOTIF_LISTENER", "${sbn.packageName} | $title | ${msg.text}")
                     spokenMessages.add(key)
-                    pendingMessages.add(Triple(msg.timestamp, title?: "неизвестно", TextCleaner.cleanText(msg.text.toString())))
+                    if (isOwnMessage(msg, user, title)) continue
+                    authorLabels.remember(author, messenger, chat)
+                    pendingMessages.add(
+                        IncomingMessage(
+                            msg.timestamp,
+                            messenger,
+                            chat,
+                            author,
+                            TextCleaner.cleanText(msg.text.toString()),
+                            replyTarget
+                        )
+                    )
                 }
             }
             if (pendingMessages.isNotEmpty()){
@@ -173,7 +276,17 @@ class MessengerNotificationListenerService : NotificationListenerService(){
             Log.d("NOTIF_LISTENER", title ?: "")
             Log.d("NOTIF_LISTENER", "text: $currentText")
 
-            pendingMessages.add(Triple(sbn.postTime, title ?: "неизвестно", TextCleaner.cleanText(currentText ?: "")))
+            authorLabels.remember(author, messenger, chat = null)
+            pendingMessages.add(
+                IncomingMessage(
+                    sbn.postTime,
+                    messenger,
+                    "$messenger|$author",
+                    author,
+                    TextCleaner.cleanText(currentText ?: ""),
+                    replyTarget
+                )
+            )
 
             scheduleSpeak()
         }

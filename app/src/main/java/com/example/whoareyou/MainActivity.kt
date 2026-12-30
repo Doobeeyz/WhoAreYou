@@ -22,10 +22,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.example.whoareyou.reply.OfflineSpeech
+import com.example.whoareyou.reply.VoiceReplyService
 import com.example.whoareyou.service.MessengerNotificationListenerService
+import com.example.whoareyou.settings.getVoiceoverSettingsFlow
 import com.example.whoareyou.ui.AccessState
 import com.example.whoareyou.ui.SettingsScreen
 import com.example.whoareyou.ui.theme.WhoAreYouTheme
+import kotlinx.coroutines.launch
 
 private val PHONE_PERMISSIONS = listOf(
     Manifest.permission.READ_PHONE_STATE,
@@ -47,6 +54,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestMissingPermissions()
+        keepVoiceReplyServiceInSync()
         setContent {
             WhoAreYouTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
@@ -63,6 +71,9 @@ class MainActivity : ComponentActivity() {
                                 )
                             )
                         },
+                        onDownloadSpeechModel = {
+                            OfflineSpeech.requestModelDownload(this)
+                        },
                         modifier = Modifier.padding(innerPadding).fillMaxSize()
                     )
                 }
@@ -72,9 +83,26 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Доступы могли измениться, пока пользователь был в системных настройках
         access = readAccessState()
         rebindNotificationListenerIfAllowed()
+        OfflineSpeech.checkModelMissing(this) { missing ->
+            access = access.copy(speechModel = !missing)
+        }
+    }
+
+    // Сервис с микрофоном можно запустить, только пока приложение на экране
+    private fun keepVoiceReplyServiceInSync() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                getVoiceoverSettingsFlow(this@MainActivity).collect { settings ->
+                    VoiceReplyService.sync(
+                        this@MainActivity,
+                        enabled = settings.notifications && settings.voiceReply &&
+                                isGranted(Manifest.permission.RECORD_AUDIO)
+                    )
+                }
+            }
+        }
     }
 
     private fun isGranted(permission: String): Boolean =
@@ -84,11 +112,13 @@ class MainActivity : ComponentActivity() {
         notificationAccess = NotificationManagerCompat.getEnabledListenerPackages(this)
             .contains(packageName),
         bluetooth = isGranted(Manifest.permission.BLUETOOTH_CONNECT),
-        phoneAndContacts = PHONE_PERMISSIONS.all(::isGranted)
+        phoneAndContacts = PHONE_PERMISSIONS.all(::isGranted),
+        microphone = isGranted(Manifest.permission.RECORD_AUDIO),
+        speechModel = access.speechModel
     )
 
     private fun requestMissingPermissions() {
-        val missing = (PHONE_PERMISSIONS + Manifest.permission.BLUETOOTH_CONNECT)
+        val missing = (PHONE_PERMISSIONS + Manifest.permission.BLUETOOTH_CONNECT + Manifest.permission.RECORD_AUDIO)
             .filterNot(::isGranted)
         if (missing.isNotEmpty()) {
             permissionsLauncher.launch(missing.toTypedArray())

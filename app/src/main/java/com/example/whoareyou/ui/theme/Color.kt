@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 
 val Indigo40 = Color(0xFF4F46E5)
 val Indigo80 = Color(0xFFA9A5FF)
+val IndigoGlow = Color(0xFF8172FF)
 val IndigoDark = Color(0xFF1B1759)
 
 val Teal40 = Color(0xFF0F766E)

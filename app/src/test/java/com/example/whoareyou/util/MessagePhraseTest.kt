@@ -35,5 +35,11 @@ class MessagePhraseTest {
     )
 
     @Test
+    fun splitKeepsOrderAndSeparatesChats() = assertEquals(
+        listOf(listOf("А1", "А2"), listOf("Б1"), listOf("А3")),
+        MessagePhrase.splitByChat(listOf("А1", "А2", "Б1", "А3")) { it.take(1) }
+    )
+
+    @Test
     fun noMessages() = assertEquals("", MessagePhrase.build(emptyList(), true, true))
 }

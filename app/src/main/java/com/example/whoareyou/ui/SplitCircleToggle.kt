@@ -3,6 +3,7 @@ package com.example.whoareyou.ui
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -25,14 +26,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -43,8 +48,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
 private val Gap = 8.dp
+private const val GLOW_ALPHA = 0.32f
+private const val GLOW_FADE_MS = 600
 
-/** Круг из двух независимых полукруглых переключателей. */
 @Composable
 fun SplitCircleToggle(
     diameter: Dp,
@@ -52,9 +58,19 @@ fun SplitCircleToggle(
     right: HalfToggle,
     modifier: Modifier = Modifier
 ) {
+    val leftGlow by animateFloatAsState(
+        if (left.checked) 1f else 0f, tween(GLOW_FADE_MS), label = "leftGlow"
+    )
+    val rightGlow by animateFloatAsState(
+        if (right.checked) 1f else 0f, tween(GLOW_FADE_MS), label = "rightGlow"
+    )
     Row(
-        modifier = modifier.size(diameter),
-        // Absolute, чтобы половины не поменялись местами в RTL-локалях
+        modifier = modifier
+            .size(diameter)
+            .drawBehind {
+                drawGlow(left.glowColor, leftGlow, centerX = size.width * 0.2f)
+                drawGlow(right.glowColor, rightGlow, centerX = size.width * 0.8f)
+            },
         horizontalArrangement = Arrangement.Absolute.spacedBy(Gap)
     ) {
         val halfWidth = (diameter - Gap) / 2
@@ -63,13 +79,33 @@ fun SplitCircleToggle(
     }
 }
 
+private fun DrawScope.drawGlow(color: Color, strength: Float, centerX: Float) {
+    if (strength == 0f) return
+    val center = Offset(centerX, size.height / 2)
+    val radius = size.height
+    val alpha = GLOW_ALPHA * strength
+    drawCircle(
+        brush = Brush.radialGradient(
+            0f to color.copy(alpha = alpha),
+            0.45f to color.copy(alpha = alpha * 0.6f),
+            0.75f to color.copy(alpha = alpha * 0.17f),
+            1f to color.copy(alpha = 0f),
+            center = center,
+            radius = radius
+        ),
+        radius = radius,
+        center = center
+    )
+}
+
 class HalfToggle(
     val label: String,
     @param:DrawableRes val icon: Int,
     val checked: Boolean,
     val activeColor: Color,
     val onActiveColor: Color,
-    val onCheckedChange: (Boolean) -> Unit
+    val onCheckedChange: (Boolean) -> Unit,
+    val glowColor: Color = activeColor
 )
 
 @Composable
@@ -93,7 +129,6 @@ private fun HalfCircleButton(toggle: HalfToggle, isLeft: Boolean, modifier: Modi
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                // Сжимаем к центру круга, чтобы зазор между половинами не менялся
                 transformOrigin = TransformOrigin(if (isLeft) 1f else 0f, 0.5f)
             }
             .clip(if (isLeft) LeftHalf else RightHalf)
@@ -134,7 +169,6 @@ private fun HalfCircleButton(toggle: HalfToggle, isLeft: Boolean, modifier: Modi
 private val LeftHalf = HalfCircleShape(isLeft = true)
 private val RightHalf = HalfCircleShape(isLeft = false)
 
-/** Часть круга диаметром в высоту элемента, прижатая к левому или правому краю. */
 private class HalfCircleShape(private val isLeft: Boolean) : Shape {
     override fun createOutline(
         size: Size,

@@ -18,20 +18,19 @@ import com.example.whoareyou.util.ContactLookup
 import com.example.whoareyou.util.TextCleaner
 import java.util.concurrent.Executors
 
-/** Озвучивает имя контакта при входящем вызове или «неизвестный номер», если он не записан. */
 class IncomingCallAnnouncer(
     private val context: Context,
     private val ttsManager: TtsManager,
     private val headsetChecker: BluetoothHeadsetChecker,
-    private val isEnabled: () -> Boolean
+    private val isEnabled: () -> Boolean,
+    private val onRingingStarted: () -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
 
-    // Все поля ниже читаются и меняются только в главном потоке
     private var inCall = false
     private var announced = false
-    private var callId = 0 // чтобы отбросить результат поиска контакта, если звонок уже закончился
+    private var callId = 0
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -59,11 +58,10 @@ class IncomingCallAnnouncer(
         executor.shutdown()
     }
 
-    // Экран здесь не проверяем: входящий вызов сам его включает
     @SuppressLint("MissingPermission")
     private fun onRinging(intent: Intent) {
-        // Система присылает RINGING дважды: без номера и с номером (второй — только при
-        // READ_CALL_LOG). Ждём второй. У скрытого номера поле есть, но оно пустое.
+        onRingingStarted()
+        // RINGING приходит дважды, номер есть только во втором; у скрытого номера поле пустое
         @Suppress("DEPRECATION")
         val numberKey = TelephonyManager.EXTRA_INCOMING_NUMBER
         if (!intent.hasExtra(numberKey)) return
@@ -76,7 +74,6 @@ class IncomingCallAnnouncer(
             Log.d(TAG, "skip: call waiting during another call")
             return
         }
-        // Без доступа к контактам любой номер выглядел бы неизвестным
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
             != PackageManager.PERMISSION_GRANTED
         ) {
@@ -103,14 +100,12 @@ class IncomingCallAnnouncer(
             }
             mainHandler.post {
                 if (id != callId) return@post
-                // Звонок важнее сообщения, которое сейчас читается
                 ttsManager.stopSpeaking()
                 ttsManager.speak(phrase)
             }
         }
     }
 
-    // Трубку взяли или вызов завершён: имя договаривать уже не нужно
     private fun onRingingEnded(inCall: Boolean) {
         this.inCall = inCall
         callId++

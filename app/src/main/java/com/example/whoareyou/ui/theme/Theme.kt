@@ -39,7 +39,6 @@ private val LightColorScheme = lightColorScheme(
     surfaceContainerHighest = PaperHighest
 )
 
-// Палитра своя, а не от обоев: иначе «включено» и «выключено» могут почти не отличаться
 @Composable
 fun WhoAreYouTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),

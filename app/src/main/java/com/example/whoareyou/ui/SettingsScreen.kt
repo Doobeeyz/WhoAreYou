@@ -1,5 +1,6 @@
 package com.example.whoareyou.ui
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.example.whoareyou.R
 import com.example.whoareyou.settings.VoiceoverSettings
 import com.example.whoareyou.settings.getVoiceoverSettingsFlow
@@ -31,16 +33,19 @@ import com.example.whoareyou.settings.setCallsEnabled
 import com.example.whoareyou.settings.setNotificationsEnabled
 import com.example.whoareyou.settings.setSpeakAuthor
 import com.example.whoareyou.settings.setSpeakText
+import com.example.whoareyou.settings.setVoiceReply
+import com.example.whoareyou.ui.theme.IndigoGlow
 import com.example.whoareyou.ui.theme.WhoAreYouTheme
 import kotlinx.coroutines.launch
 
 private val MaxDiameter = 360.dp
 
-/** Какие системные доступы уже выданы приложению. */
 data class AccessState(
     val notificationAccess: Boolean = true,
     val bluetooth: Boolean = true,
-    val phoneAndContacts: Boolean = true
+    val phoneAndContacts: Boolean = true,
+    val microphone: Boolean = true,
+    val speechModel: Boolean = true
 )
 
 @Composable
@@ -48,6 +53,7 @@ fun SettingsScreen(
     access: AccessState,
     onOpenNotificationAccess: () -> Unit,
     onOpenAppSettings: () -> Unit,
+    onDownloadSpeechModel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -62,8 +68,10 @@ fun SettingsScreen(
         onCallsChange = { scope.launch { setCallsEnabled(context, it) } },
         onSpeakAuthorChange = { scope.launch { setSpeakAuthor(context, it) } },
         onSpeakTextChange = { scope.launch { setSpeakText(context, it) } },
+        onVoiceReplyChange = { scope.launch { setVoiceReply(context, it) } },
         onOpenNotificationAccess = onOpenNotificationAccess,
         onOpenAppSettings = onOpenAppSettings,
+        onDownloadSpeechModel = onDownloadSpeechModel,
         modifier = modifier
     )
 }
@@ -76,8 +84,10 @@ private fun SettingsContent(
     onCallsChange: (Boolean) -> Unit,
     onSpeakAuthorChange: (Boolean) -> Unit,
     onSpeakTextChange: (Boolean) -> Unit,
+    onVoiceReplyChange: (Boolean) -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onOpenAppSettings: () -> Unit,
+    onDownloadSpeechModel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier = modifier.padding(24.dp)) {
@@ -89,9 +99,10 @@ private fun SettingsContent(
                     verticalArrangement = Arrangement.spacedBy(24.dp)
                 ) {
                     Header()
-                    AccessHint(settings, access, onOpenNotificationAccess, onOpenAppSettings)
+                    AccessHint(settings, access, onOpenNotificationAccess, onOpenAppSettings, onDownloadSpeechModel)
                 }
-                BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                // Свечение выходит за границы круга и не должно ложиться поверх текста
+                BoxWithConstraints(Modifier.weight(1f).zIndex(-1f), contentAlignment = Alignment.Center) {
                     VoiceoverToggles(
                         settings,
                         minOf(maxWidth, maxHeight, MaxDiameter),
@@ -100,21 +111,20 @@ private fun SettingsContent(
                 }
             }
         } else {
-            // Круг стоит точно по центру экрана и не сдвигается, когда появляется подсказка
             val diameter = minOf(maxWidth, maxHeight - 240.dp, MaxDiameter)
             Header(Modifier.align(Alignment.TopCenter))
-            Box(Modifier.align(Alignment.Center)) {
+            Box(Modifier.align(Alignment.Center).zIndex(-1f)) {
                 VoiceoverToggles(
                     settings, diameter, onNotificationsChange, onCallsChange
                 )
             }
             Box(Modifier.align(Alignment.BottomCenter)) {
-                AccessHint(settings, access, onOpenNotificationAccess, onOpenAppSettings)
+                AccessHint(settings, access, onOpenNotificationAccess, onOpenAppSettings, onDownloadSpeechModel)
             }
         }
         if (settings != null) {
             SettingsMenu(
-                settings, onSpeakAuthorChange, onSpeakTextChange,
+                settings, onSpeakAuthorChange, onSpeakTextChange, onVoiceReplyChange,
                 Modifier.align(Alignment.TopEnd)
             )
         }
@@ -146,7 +156,6 @@ private fun VoiceoverToggles(
     onNotificationsChange: (Boolean) -> Unit,
     onCallsChange: (Boolean) -> Unit
 ) {
-    // Пока настройки читаются с диска, круг не рисуем, чтобы он не мигал чужим состоянием
     if (settings == null) return
     val colors = MaterialTheme.colorScheme
     SplitCircleToggle(
@@ -157,7 +166,8 @@ private fun VoiceoverToggles(
             checked = settings.notifications,
             activeColor = colors.primary,
             onActiveColor = colors.onPrimary,
-            onCheckedChange = onNotificationsChange
+            onCheckedChange = onNotificationsChange,
+            glowColor = if (isSystemInDarkTheme()) IndigoGlow else colors.primary
         ),
         right = HalfToggle(
             label = "Звонки",
@@ -170,13 +180,13 @@ private fun VoiceoverToggles(
     )
 }
 
-/** Подсказка, если включённая озвучка не заработает без недостающего доступа. */
 @Composable
 private fun AccessHint(
     settings: VoiceoverSettings?,
     access: AccessState,
     onOpenNotificationAccess: () -> Unit,
-    onOpenAppSettings: () -> Unit
+    onOpenAppSettings: () -> Unit,
+    onDownloadSpeechModel: () -> Unit
 ) {
     if (settings == null || !(settings.notifications || settings.calls)) return
     when {
@@ -190,11 +200,19 @@ private fun AccessHint(
             "Для звонков нужен доступ к телефону, журналу вызовов и контактам",
             onOpenAppSettings
         )
+        settings.notifications && settings.voiceReply && !access.microphone -> AccessCard(
+            "Для голосовых ответов нужен доступ к микрофону", onOpenAppSettings
+        )
+        settings.notifications && settings.voiceReply && !access.speechModel -> AccessCard(
+            "Для голосовых ответов без интернета нужна русская модель распознавания",
+            onDownloadSpeechModel,
+            button = "Скачать"
+        )
     }
 }
 
 @Composable
-private fun AccessCard(text: String, onClick: () -> Unit) {
+private fun AccessCard(text: String, onClick: () -> Unit, button: String = "Открыть") {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = MaterialTheme.shapes.extraLarge
@@ -210,7 +228,7 @@ private fun AccessCard(text: String, onClick: () -> Unit) {
                     .weight(1f)
                     .padding(end = 12.dp)
             )
-            FilledTonalButton(onClick = onClick) { Text("Открыть") }
+            FilledTonalButton(onClick = onClick) { Text(button) }
         }
     }
 }
@@ -229,6 +247,8 @@ private fun SettingsPreview() {
                 onSpeakTextChange = {},
                 onOpenNotificationAccess = {},
                 onOpenAppSettings = {},
+                onDownloadSpeechModel = {},
+                onVoiceReplyChange = {},
                 modifier = Modifier.fillMaxSize()
             )
         }

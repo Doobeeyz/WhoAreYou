@@ -14,38 +14,63 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import android.view.KeyEvent
+import com.example.whoareyou.reply.ReplyTarget
 
-class TtsManager(context: Context) : TextToSpeech.OnInitListener {
+class Phrase(
+    val text: String,
+    val replyTarget: ReplyTarget? = null,
+    val chat: String? = null,
+    val author: String = "",
+    val onFinished: ((success: Boolean) -> Unit)? = null
+)
+
+class TtsManager(
+    context: Context,
+    private val canSpeak: () -> Boolean
+) : TextToSpeech.OnInitListener {
 
     private var tts: TextToSpeech? = null
     private var isInitialized = false
-    private val pendingQueue = mutableListOf<String>()
+    private val pendingQueue = mutableListOf<Phrase>()
     private var focusRequest: AudioFocusRequest? = null
     private val audioManager: AudioManager =
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val activeUtterances = mutableSetOf<String>()
+    private val activeUtterances = linkedMapOf<String, Phrase>()
+    private var currentId: String? = null
+    private var currentPhrase: Phrase? = null
+    private val sessionChats = mutableSetOf<String>()
+    private var sessionActive = false
+    private var held = false
+    private val closeReplyWindow = Runnable { finishSpeaking() }
     private var utteranceCounter = 0
     var onInterrupted: (() -> Unit)? = null
+    var onNextTrack: ((current: Phrase?, unread: List<Phrase>, severalChats: Boolean) -> Unit)? = null
 
     private val mediaSession = MediaSession(context, "WhoAreYouTts").apply {
         setCallback(object : MediaSession.Callback() {
-            // Перехватываем любую медиакнопку для остановки озвучивания. приходит как «следующий трек», а не как пауза.
+            // Одна кнопка play/pause может прийти любым из этих кодов
             override fun onMediaButtonEvent(mediaButtonIntent: android.content.Intent): Boolean {
                 val event = androidx.core.content.IntentCompat.getParcelableExtra(
                     mediaButtonIntent, android.content.Intent.EXTRA_KEY_EVENT, KeyEvent::class.java
                 )
                 Log.d("TTS_MANAGER", "media button: ${event?.let { KeyEvent.keyCodeToString(it.keyCode) }} action=${event?.action}")
-                if (event?.action == KeyEvent.ACTION_DOWN) {
-                    interruptFromHeadset()
+                if (event?.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_MEDIA_PAUSE,
+                        KeyEvent.KEYCODE_MEDIA_PLAY,
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                        KeyEvent.KEYCODE_MEDIA_STOP,
+                        KeyEvent.KEYCODE_HEADSETHOOK -> interruptFromHeadset()
+                        KeyEvent.KEYCODE_MEDIA_NEXT -> nextFromHeadset()
+                    }
                 }
                 return true
             }
             override fun onPause() = interruptFromHeadset()
             override fun onStop() = interruptFromHeadset()
             override fun onPlay() = interruptFromHeadset()
-            override fun onSkipToNext() = interruptFromHeadset()
-            override fun onSkipToPrevious() = interruptFromHeadset()
+            override fun onSkipToNext() = nextFromHeadset()
         }, mainHandler)
     }
 
@@ -54,9 +79,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
             if (status == TextToSpeech.SUCCESS) {
                 Log.d("TTS_MANAGER", "TTS initialized")
                 isInitialized = true
-                for (text in pendingQueue) {
-                    speaker(text)
-                }
+                if (pendingQueue.isNotEmpty()) speaker(pendingQueue.toList())
                 pendingQueue.clear()
             } else {
                 Log.d("TTS_MANAGER", "TTS initialization failed")
@@ -70,31 +93,38 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
 
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
+                mainHandler.post {
+                    val phrase = activeUtterances[utteranceId] ?: return@post
+                    currentId = utteranceId
+                    currentPhrase = phrase
+                }
             }
 
             override fun onDone(utteranceId: String?) {
-                mainHandler.post { onUtteranceFinished(utteranceId) }
+                mainHandler.post { onUtteranceFinished(utteranceId, success = true) }
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                mainHandler.post { onUtteranceFinished(utteranceId) }
+                mainHandler.post { onUtteranceFinished(utteranceId, success = false) }
             }
 
             // Приходит после tts.stop() для прерванных фраз onDone не вызывается
             override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                mainHandler.post { onUtteranceFinished(utteranceId) }
+                mainHandler.post { onUtteranceFinished(utteranceId, success = false) }
             }
         })
     }
 
-    fun speak(text: String) {
+    fun speak(text: String) = speak(listOf(Phrase(text)))
+
+    fun speak(phrases: List<Phrase>) {
         mainHandler.post {
             Log.d("TTS_MANAGER", "speak() called, isInitialized=$isInitialized")
             if (!isInitialized) {
-                pendingQueue.add(text)
+                pendingQueue.addAll(phrases)
             } else {
-                speaker(text)
+                speaker(phrases)
             }
         }
     }
@@ -104,8 +134,24 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
             Log.d("TTS_MANAGER", "stopSpeaking()")
             pendingQueue.clear()
             activeUtterances.clear()
+            currentPhrase = null
             tts?.stop()
-            finishSpeaking()
+            if (!held) finishSpeaking()
+        }
+    }
+
+    fun hold() {
+        mainHandler.post {
+            held = true
+            if (!sessionActive) startSpeaking()
+        }
+    }
+
+    fun endHold() {
+        mainHandler.post {
+            if (!held) return@post
+            held = false
+            if (activeUtterances.isEmpty()) finishSpeaking()
         }
     }
 
@@ -119,45 +165,76 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         mediaSession.release()
     }
 
-    private fun speaker(text: String) {
+    private fun speaker(phrases: List<Phrase>) {
+        if (!canSpeak()) {
+            Log.d("TTS_MANAGER", "skip: headset is gone")
+            phrases.forEach { it.onFinished?.invoke(false) }
+            if (sessionActive && activeUtterances.isEmpty()) onQueueEmpty()
+            return
+        }
+        // Один раз на пачку: сразу после speak() isSpeaking ещё может быть false
         if (activeUtterances.isNotEmpty() && tts?.isSpeaking != true) {
-            Log.w("TTS_MANAGER", "stale utterances without callbacks: $activeUtterances, resetting")
+            Log.w("TTS_MANAGER", "stale utterances without callbacks: ${activeUtterances.keys}, resetting")
             activeUtterances.clear()
         }
-        utteranceCounter++
-        val id = utteranceCounter.toString()
-        if (activeUtterances.isEmpty()) {
+        mainHandler.removeCallbacks(closeReplyWindow)
+        if (!sessionActive) {
             startSpeaking()
         }
-        activeUtterances.add(id)
-        val result = tts?.speak(text, TextToSpeech.QUEUE_ADD, null, id)
-        Log.d("TTS_MANAGER", "speak id=$id result=$result active=$activeUtterances")
-        if (result != TextToSpeech.SUCCESS) {
-            // Для неудачного speak() колбэков не будет — убираем id сами.
-            activeUtterances.remove(id)
-            if (activeUtterances.isEmpty()) {
-                finishSpeaking()
+        phrases.mapNotNullTo(sessionChats) { it.chat }
+        for (phrase in phrases) {
+            utteranceCounter++
+            val id = utteranceCounter.toString()
+            activeUtterances[id] = phrase
+            val result = tts?.speak(phrase.text, TextToSpeech.QUEUE_ADD, null, id)
+            Log.d("TTS_MANAGER", "speak id=$id result=$result active=${activeUtterances.keys}")
+            if (result != TextToSpeech.SUCCESS) {
+                // Для неудачного speak() колбэков не будет — завершаем фразу сами.
+                activeUtterances.remove(id)
+                phrase.onFinished?.invoke(false)
             }
+        }
+        if (activeUtterances.isEmpty()) {
+            onQueueEmpty()
         }
     }
 
-    private fun onUtteranceFinished(utteranceId: String?) {
+    private fun onUtteranceFinished(utteranceId: String?, success: Boolean) {
         // Если id уже нет (его убрал stopSpeaking), это запоздавший колбэк — игнорируем,
         // чтобы он не сломал озвучку новых сообщений.
-        if (utteranceId == null || !activeUtterances.remove(utteranceId)) return
+        val phrase = activeUtterances.remove(utteranceId) ?: return
+        phrase.onFinished?.invoke(success)
         if (activeUtterances.isEmpty()) {
+            onQueueEmpty()
+        }
+    }
+
+    private fun onQueueEmpty() {
+        if (held) return
+        if (currentPhrase?.replyTarget != null) {
+            mainHandler.removeCallbacks(closeReplyWindow)
+            mainHandler.postDelayed(closeReplyWindow, REPLY_WINDOW_MS)
+        } else {
             finishSpeaking()
         }
     }
 
     private fun interruptFromHeadset() {
-        if (activeUtterances.isEmpty()) return
+        if (!sessionActive) return
         Log.d("TTS_MANAGER", "interrupted by headset button")
         stopSpeaking()
         onInterrupted?.invoke()
     }
 
+    private fun nextFromHeadset() {
+        if (!sessionActive) return
+        val unread = activeUtterances.filterKeys { it != currentId }.values.toList()
+        Log.d("TTS_MANAGER", "next track: canReply=${currentPhrase?.replyTarget != null}, unread=${unread.size}, chats=${sessionChats.size}")
+        onNextTrack?.invoke(currentPhrase, unread, sessionChats.size > 1)
+    }
+
     private fun startSpeaking() {
+        sessionActive = true
         val focusResult = focusRequest?.let { audioManager.requestAudioFocus(it) }
         Log.d(
             "TTS_MANAGER",
@@ -205,6 +282,10 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
     }
 
     private fun finishSpeaking() {
+        mainHandler.removeCallbacks(closeReplyWindow)
+        sessionActive = false
+        currentPhrase = null
+        sessionChats.clear()
         val abandonResult = focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
         Log.d("TTS_MANAGER", "audio focus abandon result = $abandonResult")
         mediaSession.setPlaybackState(buildState(PlaybackState.STATE_STOPPED))
@@ -219,8 +300,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                         PlaybackState.ACTION_PLAY_PAUSE or
                         PlaybackState.ACTION_STOP or
                         PlaybackState.ACTION_PLAY or
-                        PlaybackState.ACTION_SKIP_TO_NEXT or
-                        PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                        PlaybackState.ACTION_SKIP_TO_NEXT
             )
             .setState(state, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
             .build()
@@ -234,5 +314,9 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         return AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(attributes)
             .build()
+    }
+
+    private companion object {
+        const val REPLY_WINDOW_MS = 5_000L
     }
 }
