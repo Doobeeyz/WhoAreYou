@@ -47,8 +47,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
-private val Gap = 8.dp
-private const val GLOW_ALPHA = 0.32f
+private val Gap = 6.dp
+private const val GLOW_ALPHA = 0.4f
 private const val GLOW_FADE_MS = 600
 
 @Composable

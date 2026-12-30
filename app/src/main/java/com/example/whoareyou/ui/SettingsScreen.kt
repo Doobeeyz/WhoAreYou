@@ -1,12 +1,17 @@
 package com.example.whoareyou.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -15,8 +20,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -39,6 +47,8 @@ import com.example.whoareyou.ui.theme.WhoAreYouTheme
 import kotlinx.coroutines.launch
 
 private val MaxDiameter = 360.dp
+private val HeaderReserve = 72.dp
+private val MinHeightForHintWithSettings = 640.dp
 
 data class AccessState(
     val notificationAccess: Boolean = true,
@@ -90,43 +100,70 @@ private fun SettingsContent(
     onDownloadSpeechModel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+
     BoxWithConstraints(modifier = modifier.padding(24.dp)) {
-        if (maxWidth > maxHeight) {
-            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(24.dp)
-                ) {
-                    Header()
-                    AccessHint(settings, access, onOpenNotificationAccess, onOpenAppSettings, onDownloadSpeechModel)
-                }
-                // Свечение выходит за границы круга и не должно ложиться поверх текста
-                BoxWithConstraints(Modifier.weight(1f).zIndex(-1f), contentAlignment = Alignment.Center) {
-                    VoiceoverToggles(
-                        settings,
-                        minOf(maxWidth, maxHeight, MaxDiameter),
-                        onNotificationsChange, onCallsChange
-                    )
-                }
-            }
-        } else {
-            val diameter = minOf(maxWidth, maxHeight - 240.dp, MaxDiameter)
-            Header(Modifier.align(Alignment.TopCenter))
-            Box(Modifier.align(Alignment.Center).zIndex(-1f)) {
-                VoiceoverToggles(
-                    settings, diameter, onNotificationsChange, onCallsChange
-                )
-            }
-            Box(Modifier.align(Alignment.BottomCenter)) {
+        // На низком экране открытым настройкам и подсказке вместе не хватает места
+        val showHint = !settingsOpen || maxHeight >= MinHeightForHintWithSettings
+        val panelMaxHeight = maxHeight - HeaderReserve
+        val hint = @Composable {
+            AnimatedVisibility(visible = showHint) {
                 AccessHint(settings, access, onOpenNotificationAccess, onOpenAppSettings, onDownloadSpeechModel)
             }
         }
-        if (settings != null) {
-            SettingsMenu(
-                settings, onSpeakAuthorChange, onSpeakTextChange, onVoiceReplyChange,
-                Modifier.align(Alignment.TopEnd)
-            )
+        val panel = @Composable {
+            if (settings != null) {
+                SettingsPanel(
+                    settings = settings,
+                    expanded = settingsOpen,
+                    onExpandedChange = { settingsOpen = it },
+                    onSpeakAuthorChange = onSpeakAuthorChange,
+                    onSpeakTextChange = onSpeakTextChange,
+                    onVoiceReplyChange = onVoiceReplyChange,
+                    modifier = Modifier.heightIn(max = panelMaxHeight)
+                )
+            }
+        }
+        // Свечение выходит за границы круга и не должно ложиться поверх текста
+        val toggles = @Composable { togglesModifier: Modifier ->
+            BoxWithConstraints(togglesModifier.zIndex(-1f), contentAlignment = Alignment.Center) {
+                VoiceoverToggles(
+                    settings,
+                    minOf(maxWidth, maxHeight, MaxDiameter),
+                    onNotificationsChange, onCallsChange
+                )
+            }
+        }
+
+        if (maxWidth > maxHeight) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
+                    ) {
+                        Header()
+                        hint()
+                    }
+                    panel()
+                }
+                toggles(Modifier.weight(1f).fillMaxHeight())
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Header()
+                toggles(Modifier.weight(1f).fillMaxWidth().padding(vertical = 16.dp))
+                hint()
+                Spacer(Modifier.height(12.dp))
+                panel()
+            }
         }
     }
 }
@@ -235,9 +272,10 @@ private fun AccessCard(text: String, onClick: () -> Unit, button: String = "От
 
 @Preview(showBackground = true)
 @Composable
+@Preview(name = "Тёмная", uiMode = android.content.res.Configuration.UI_MODE_NIGHT_YES)
 private fun SettingsPreview() {
     WhoAreYouTheme {
-        Box(Modifier.fillMaxSize()) {
+        Surface(Modifier.fillMaxSize()) {
             SettingsContent(
                 settings = VoiceoverSettings(notifications = true, calls = false),
                 access = AccessState(notificationAccess = false),
