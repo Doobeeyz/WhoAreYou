@@ -79,8 +79,8 @@ fun SplitCircleToggle(
     }
 }
 
-private fun DrawScope.drawGlow(color: Color, strength: Float, centerX: Float) {
-    if (strength == 0f) return
+private fun DrawScope.drawGlow(color: Color?, strength: Float, centerX: Float) {
+    if (color == null || strength == 0f) return
     val center = Offset(centerX, size.height / 2)
     val radius = size.height
     val alpha = GLOW_ALPHA * strength
@@ -105,7 +105,7 @@ class HalfToggle(
     val activeColor: Color,
     val onActiveColor: Color,
     val onCheckedChange: (Boolean) -> Unit,
-    val glowColor: Color = activeColor
+    val glowColor: Color? = null
 )
 
 @Composable

@@ -195,6 +195,7 @@ private fun VoiceoverToggles(
 ) {
     if (settings == null) return
     val colors = MaterialTheme.colorScheme
+    val darkTheme = isSystemInDarkTheme()
     SplitCircleToggle(
         diameter = diameter,
         left = HalfToggle(
@@ -204,7 +205,7 @@ private fun VoiceoverToggles(
             activeColor = colors.primary,
             onActiveColor = colors.onPrimary,
             onCheckedChange = onNotificationsChange,
-            glowColor = if (isSystemInDarkTheme()) IndigoGlow else colors.primary
+            glowColor = if (darkTheme) IndigoGlow else null
         ),
         right = HalfToggle(
             label = "Звонки",
@@ -212,7 +213,8 @@ private fun VoiceoverToggles(
             checked = settings.calls,
             activeColor = colors.tertiary,
             onActiveColor = colors.onTertiary,
-            onCheckedChange = onCallsChange
+            onCheckedChange = onCallsChange,
+            glowColor = if (darkTheme) colors.tertiary else null
         )
     )
 }
